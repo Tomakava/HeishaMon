@@ -57,6 +57,9 @@ public:
 };
 constexpr int DATASIZE = 203, OPTDATASIZE = 20;
 byte optionalPCBQuery[20];
+bool mqttPublishChecked(PubSubClient& client, const char* topic, const char* payload, bool retain) {
+  return client.publish(topic, payload, retain);
+}
 const char* mqtt_topic_values = "main";
 const char* mqtt_topic_xvalues = "extra";
 const char* mqtt_topic_pcbvalues = "optional";
