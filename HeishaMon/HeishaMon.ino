@@ -70,6 +70,7 @@ bool mqttcallbackinprogress = false; // mutex for processing mqtt callback
 bool extraDataBlockAvailable = false; // this will be set to true if, during boot, heishamon detects this heatpump has extra data block (like K and L series do)
 
 #define MQTTRECONNECTTIMER 30000 //it takes 30 secs for each mqtt server reconnect attempt
+#define DIAGNOSTICSTIME 60000 //publish the diagnostics topic once a minute, and keep it below one 536 byte tcp segment
 unsigned long lastMqttReconnectAttempt = 0;
 
 unsigned long bootButtonNotPressed = 0;
@@ -127,7 +128,6 @@ char mqtt_topic[256];
 
 static int mqttReconnects = 0;
 unsigned int mqttPublishFails = 0; //publishes that returned false, meaning a short write truncated the packet
-unsigned int mqttPublishStalls = 0; //of those, the ones where the write waited before giving up, i.e. no acks came back
 unsigned long lastPublishFailMs = 0; //how long the last failed publish took
 unsigned int lastPublishFailBytes = 0;
 char lastPublishFailTopic[64] = "";
@@ -782,7 +782,6 @@ void logHex(char *hex, byte hex_len) {
 */
 void recordPublishFail(const char* topic, unsigned int bytes, unsigned long took) {
   mqttPublishFails++;
-  if (took >= 1000) mqttPublishStalls++;
   lastPublishFailMs = took;
   lastPublishFailBytes = bytes;
   //drop the base topic, it is the same for every publish
@@ -2464,8 +2463,6 @@ void publishDiagnostics() {
 #endif
   diag += F(",\"mqtt publish fails\":");
   diag += mqttPublishFails;
-  diag += F(",\"mqtt publish stalls\":");
-  diag += mqttPublishStalls;
   diag += F(",\"last publish fail ms\":");
   diag += lastPublishFailMs;
   diag += F(",\"last publish fail bytes\":");
@@ -2488,20 +2485,8 @@ void publishDiagnostics() {
   diag += wifiRssiMin;
   diag += F(",\"rssi max\":");
   diag += wifiRssiMax;
-  diag += F(",\"wifi channel\":");
-  diag += WiFi.channel();
   diag += F(",\"wifi bssid\":\"");
   diag += WiFi.BSSIDstr();
-#if defined(ESP8266)
-  //the mode the esp is configured for, the ap may still settle on a lower one
-  diag += F("\",\"wifi phy mode\":\"");
-  switch (WiFi.getPhyMode()) {
-    case WIFI_PHY_MODE_11B: diag += F("11b"); break;
-    case WIFI_PHY_MODE_11G: diag += F("11g"); break;
-    case WIFI_PHY_MODE_11N: diag += F("11n"); break;
-    default:                diag += F("unknown"); break;
-  }
-#endif
   diag += F("\"");
   diag += F("}");
   sprintf_P(mqtt_topic, PSTR("%s/diagnostics"), heishamonSettings.mqtt_topic_base);
@@ -2751,7 +2736,11 @@ void loop() {
     stats += F("}");
     sprintf_P(mqtt_topic, PSTR("%s/stats"), heishamonSettings.mqtt_topic_base);
     mqttPublishChecked(mqtt_client, mqtt_topic, stats.c_str(), MQTT_RETAIN_VALUES);
-    publishDiagnostics();
+    static unsigned long lastDiagnostics = 0;
+    if ((lastDiagnostics == 0) || ((unsigned long)(millis() - lastDiagnostics) >= DIAGNOSTICSTIME)) {
+      lastDiagnostics = millis();
+      publishDiagnostics();
+    }
 
     //websocket stats
 #ifdef ESP32
