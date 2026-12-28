@@ -96,6 +96,7 @@ unsigned long toolongread = 0;
 unsigned long timeoutread = 0;
 float readpercentage = 0;
 static int uploadpercentage = 0;
+static struct webserver_t *uploadClient = NULL; //the connection the running firmware update belongs to
 
 // instead of passing array pointers between functions we just define this in the global scope
 #define MAXDATASIZE 255
@@ -1389,20 +1390,21 @@ int8_t webserver_cb(struct webserver_t *client, void *dat) {
           }
 #endif
           } else if (strcmp_P((char *)dat, PSTR("/firmware")) == 0) {
-            if (!Update.isRunning()) {
-#ifdef ESP8266
-              Update.runAsync(true);
-#endif
-              if (!Update.begin((ESP.getFreeSketchSpace() - 0x1000) & 0xFFFFF000)) {
-                Update.printError(loggingSerial);
-                return -1;
-              } else {
-                client->route = 150;
-              }
-            } else {
-              loggingSerial.println(PSTR("New firmware update client, while previous isn't finished yet! Assume broken connection, abort!"));
+            if (Update.isRunning()) {
+              loggingSerial.println(F("New firmware upload while the previous one isn't finished, assume that one is broken and start again"));
               Update.end();
-              return -1;
+            }
+            uploadClient = client;
+            client->route = 150;
+#ifdef ESP8266
+            Update.runAsync(true);
+            /* When our acks get lost the sender only retries after ever longer pauses and then gives up.
+               A keepalive repeats the last ack, so send one every 2 seconds while nothing comes in.
+            */
+            client->client->keepAlive(2, 2, 15);
+#endif
+            if (!Update.begin((ESP.getFreeSketchSpace() - 0x1000) & 0xFFFFF000)) {
+              Update.printError(loggingSerial); //reported to the browser when the upload is complete
             }
           } else {
             return -1;
@@ -1543,6 +1545,7 @@ int8_t webserver_cb(struct webserver_t *client, void *dat) {
               return 0;
             } break;
           case 150: {
+              if (client != uploadClient) return -1; //a newer upload took over
               if (Update.isRunning() && (!Update.hasError())) {
                 if ((strcmp((char *)args->name, "md5") == 0) && (args->len > 0)) {
                   char md5[args->len + 1];
@@ -1566,9 +1569,7 @@ int8_t webserver_cb(struct webserver_t *client, void *dat) {
                     }
                   }
                 }
-              } else {
-                log_message((char*)"New firmware POST data but update not running anymore!");
-              }
+              } //else it failed already, which is reported when the upload is complete
             } break;
           case 170: {
               File *f = (File *)client->userdata;
@@ -1728,8 +1729,9 @@ int8_t webserver_cb(struct webserver_t *client, void *dat) {
               return showFirmware(client);
             } break;
           case 150: {
-              if (Update.isRunning()) {
-                if (Update.end(true)) {
+              if (client != uploadClient) return -1;
+              if (client->content == 0) {
+                if (Update.isRunning() && Update.end(true)) {
                   log_message((char*)"Firmware update success");
                   timerqueue_insert(2, 0, -2); // Start reboot sequence
                   return showFirmwareSuccess(client);
@@ -1850,7 +1852,10 @@ int8_t webserver_cb(struct webserver_t *client, void *dat) {
     case WEBSERVER_CLIENT_CLOSE: {
         switch (client->route) {
           case 150: {
-              if (client->crosssite) Update.end(); // refused after the update was started, so stop it again
+              if (client == uploadClient) {
+                if (Update.isRunning()) Update.end(); // refused or connection lost, so stop it again
+                uploadClient = NULL;
+              }
             } break;
           case 100: {
               if (client->userdata != NULL) {

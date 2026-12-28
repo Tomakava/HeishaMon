@@ -2569,20 +2569,32 @@ function setButtons(off){
   document.getElementById('updatebutton').disabled=off;
   document.getElementById('installbutton').disabled=off;
 }
-function sendFirmware(file,name,md5){
+function sendFirmware(file,name,md5,attempt){
+  attempt=attempt||1;
+  var st=document.getElementById('status'),sent=false;
   setButtons(true);
-  document.getElementById('status').innerText='';
+  document.getElementById('progressBar').value=0;
+  st.innerText=attempt>1?'Connection lost, trying again ('+attempt+' of 3)...':'';
   var fd=new FormData();
   fd.append('firmware',file,name);
   fd.append('md5',md5);
   var req=new XMLHttpRequest();
   req.upload.addEventListener('progress',function(e){document.getElementById('progressBar').value=Math.round((e.loaded/e.total)*100);},false);
-  req.onreadystatechange=function(){
-    if(req.readyState===4){
-      document.getElementById('status').innerText=req.responseText;
-      if(req.responseText.includes('success'))reloadHome();
-      else setButtons(false);
+  req.upload.addEventListener('load',function(){sent=true;},false);
+  req.onload=function(){
+    st.innerText=req.responseText||'The HeishaMon refused the upload (status '+req.status+').';
+    if(req.responseText.includes('success'))reloadHome();
+    else setButtons(false);
+  };
+  req.onerror=function(){
+    if(!sent&&attempt<3){
+      st.innerText='Connection lost, trying again...';
+      setTimeout(function(){sendFirmware(file,name,md5,attempt+1);},3000);
+      return;
     }
+    st.innerText=sent?'The file was sent but no answer came back. Wait a minute and check the version before trying again.'
+      :'Connection lost, the firmware was not updated. Check the wifi signal and try again.';
+    setButtons(false);
   };
   req.open('POST','/firmware');
   req.send(fd);
