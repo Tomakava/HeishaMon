@@ -2304,7 +2304,16 @@ static void send_websocket_handshake(struct webserver_t *client, const char *key
   #endif
 #endif
 
+#ifndef WEBSOCKET_MIN_FREE_HEAP
+  #define WEBSOCKET_MIN_FREE_HEAP 8192 // below this a message is dropped: a failed malloc restarts the device
+#endif
+
 static uint8_t websocket_queue_full(struct webserver_t *client) {
+#if defined(ESP8266)
+  if(ESP.getFreeHeap() < WEBSOCKET_MIN_FREE_HEAP) {
+    return 1;
+  }
+#endif
 #if WEBSERVER_MAX_SENDLIST == 0 && WEBSOCKET_MAX_QUEUE > 0
   uint16_t nr = 0;
   struct sendlist_t *tmp = client->sendlist;
@@ -2888,7 +2897,20 @@ void webserver_loop(void) {
         }
       } break;
       case WEBSERVER_CLIENT_SENDING: {
+#if defined(ESP8266)
+        /*
+         * Only write what the socket can take now. With a full send buffer
+         * safe_write() waits up to 1 s and WiFiClient::write() then waits for acks
+         * up to its 5 s timeout, stalling loop() on every slow or lossy client.
+         */
+        size_t room = clients[i].data.client->availableForWrite();
+        if(room < 64) {
+          break;
+        }
+        clients[i].data.totallen = (room < MTU_SIZE) ? room : MTU_SIZE;
+#else
         clients[i].data.totallen = MTU_SIZE;
+#endif
         /*
          * Leave room for chunk overhead
          */
