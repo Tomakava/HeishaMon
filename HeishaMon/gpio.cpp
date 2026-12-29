@@ -1,12 +1,9 @@
 #include "gpio.h"
-#include <PubSubClient.h>
+#include "HeishaMqttClient.h"
 #include "HeishaOT.h"
 #include "src/common/progmem.h"
 #include "src/common/stricmp.h"
 #include "src/common/webserver.h"
-
-// defined in HeishaMon.ino
-bool mqttPublishChecked(PubSubClient &client, const char* topic, const char* payload, bool retain);
 
 const char* mqtt_topic_gpio PROGMEM = "gpio";
 
@@ -190,7 +187,7 @@ bool gpioWriteOutput(int i, bool state, gpioSettingsStruct &gpioSettings, bool o
   return true;
 }
 
-void publishGPIOStates(PubSubClient &mqtt_client, gpioSettingsStruct &gpioSettings, char* mqtt_topic_base, bool openthermEnabled, bool listenOnly, unsigned int updateAllTime) {
+void publishGPIOStates(HeishaMqttClient &mqtt_client, gpioSettingsStruct &gpioSettings, char* mqtt_topic_base, bool openthermEnabled, bool listenOnly, unsigned int updateAllTime) {
   initGPIOStates();
   if (restorePending && ((unsigned long)(millis() - restoreStart) > GPIO_RESTORE_TIMEOUT)) {
     restorePending = false;
@@ -220,7 +217,7 @@ void publishGPIOStates(PubSubClient &mqtt_client, gpioSettingsStruct &gpioSettin
     if (publishAll || (state != reportedState[i]) || (isInput && resendInputs)) {
       gpioTopicName(i, name, sizeof(name));
       snprintf_P(topic, sizeof(topic), PSTR("%s/gpio/%s/state"), mqtt_topic_base, name);
-      if (mqttPublishChecked(mqtt_client, topic, state ? "1" : "0", true)) {
+      if (mqtt_client.publish(topic, state ? "1" : "0", true)) {
         reportedState[i] = state;
       } else {
         reportedState[i] = -1; // retry on the next loop

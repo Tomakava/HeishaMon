@@ -1,20 +1,20 @@
 #pragma once
 #include <ArduinoJson.h>
-#include <PubSubClient.h>
+#include "HeishaMqttClient.h"
 
 #define MQTT_RETAIN_VALUES 1
 
 void resetlastalldatatime();
-void publishPendingTopics(char* actData, char* actDataExtra, char* actOptData, PubSubClient &mqtt_client, char* mqtt_topic_base);
+void publishPendingTopics(char* actData, char* actDataExtra, char* actOptData, HeishaMqttClient &mqtt_client, char* mqtt_topic_base);
 void websocket_write_all(char *data, uint16_t data_len);
 
 
 String getDataValue(char* data, unsigned int Topic_Number);
 String getDataValueExtra(char* data, unsigned int Topic_Number);
 String getOptDataValue(char* data, unsigned int Topic_Number);
-void decode_heatpump_data(char* data, char* actData, PubSubClient &mqtt_client, void (*log_message)(char*), char* mqtt_topic_base, unsigned int updateAllTime);
-void decode_heatpump_data_extra(char* data, char* actDataExtra, PubSubClient &mqtt_client, void (*log_message)(char*), char* mqtt_topic_base, unsigned int updateAllTime);
-void decode_optional_heatpump_data(char* data, char* actOptDat, PubSubClient &mqtt_client, void (*log_message)(char*), char* mqtt_topic_base, unsigned int updateAllTime);
+void decode_heatpump_data(char* data, char* actData, HeishaMqttClient &mqtt_client, void (*log_message)(char*), char* mqtt_topic_base, unsigned int updateAllTime);
+void decode_heatpump_data_extra(char* data, char* actDataExtra, HeishaMqttClient &mqtt_client, void (*log_message)(char*), char* mqtt_topic_base, unsigned int updateAllTime);
+void decode_optional_heatpump_data(char* data, char* actOptDat, HeishaMqttClient &mqtt_client, void (*log_message)(char*), char* mqtt_topic_base, unsigned int updateAllTime);
 
 String getRawByte(byte input);
 String getHeaterCapacity(byte input);

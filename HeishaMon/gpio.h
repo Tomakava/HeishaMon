@@ -15,7 +15,7 @@
 #define relayTwoPin 47
 #endif
 
-#include <PubSubClient.h>
+#include "HeishaMqttClient.h"
 
 // User GPIO mode values (stored in settings)
 #define GPIO_MODE_INPUT_PULLUP 0
@@ -40,7 +40,7 @@ struct webserver_t;
 void setupGPIO(gpioSettingsStruct &gpioSettings, bool openthermEnabled, bool listenOnly);
 void mqttGPIOCallback(char* topic, char* value, gpioSettingsStruct &gpioSettings, bool openthermEnabled, bool listenOnly);
 void gpioMqttConnected(bool firstConnect); // call after each mqtt (re)connect, after subscribing to <base>/gpio/#
-void publishGPIOStates(PubSubClient &mqtt_client, gpioSettingsStruct &gpioSettings, char* mqtt_topic_base, bool openthermEnabled, bool listenOnly, unsigned int updateAllTime);
+void publishGPIOStates(HeishaMqttClient &mqtt_client, gpioSettingsStruct &gpioSettings, char* mqtt_topic_base, bool openthermEnabled, bool listenOnly, unsigned int updateAllTime);
 void gpioJsonOutput(struct webserver_t *client, gpioSettingsStruct &gpioSettings, const char* mqtt_topic_base, bool openthermEnabled, bool listenOnly);
 void gpioJsonPin(struct webserver_t *client, int i, gpioSettingsStruct &gpioSettings, const char* mqtt_topic_base);
 bool gpioValueFromString(const char* value);

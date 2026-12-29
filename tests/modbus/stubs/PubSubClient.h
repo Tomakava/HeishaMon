@@ -1,2 +1,7 @@
 #pragma once
-class PubSubClient {};
+class Client {};
+class PubSubClient {
+ public:
+  PubSubClient() {}
+  PubSubClient(Client&) {}
+};

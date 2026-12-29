@@ -424,7 +424,7 @@ void HeishaOTSetup() {
   ot.begin(handleOTInterrupt, processOTRequest);
 }
 
-void HeishaOTLoop(char * actData, PubSubClient &mqtt_client, char* mqtt_topic_base) {
+void HeishaOTLoop(char * actData, HeishaMqttClient &mqtt_client, char* mqtt_topic_base) {
   // opentherm loop
   if (otResponse && ot.isReady()) {
     ot.sendResponse(otResponse);

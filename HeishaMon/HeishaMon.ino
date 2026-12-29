@@ -128,13 +128,6 @@ char log_msg[LOG_MSG_SIZE];
 char mqtt_topic[256];
 
 static int mqttReconnects = 0;
-unsigned int mqttFullCount = 0;     //times a message had to wait because the send buffer was full
-unsigned long mqttFullSince = 0;    //0 = there is room
-unsigned long mqttLongestFull = 0;  //ms
-unsigned int mqttPublishFails = 0; //publishes that returned false, meaning a short write truncated the packet
-unsigned long lastPublishFailMs = 0; //how long the last failed publish took
-unsigned int lastPublishFailBytes = 0;
-char lastPublishFailTopic[64] = "";
 unsigned int mqttConnectFails = 0;   //connect attempts that did not get a connack, reconnects only counts the ones that did
 int8_t mqttLastConnectState = 0;     //PubSubClient state() of the last failed connect
 unsigned long mqttDownSince = 0;     //millis() when the connection was lost, 0 while connected
@@ -237,10 +230,10 @@ bool loadTlsCaFromFS(WiFiClientSecure *client);
 static bool last_tls_enabled = false;
 static bool new_ca_stored = false;
 static std::unique_ptr<char[]> persistent_ca_pem;
-PubSubClient mqtt_client;
+HeishaMqttClient mqtt_client;
 #else
 WiFiClient mqtt_wifi_client;
-PubSubClient mqtt_client(mqtt_wifi_client);
+HeishaMqttClient mqtt_client(mqtt_wifi_client);
 #endif
 
 
@@ -559,7 +552,7 @@ void publishRuleExecution(const char *name, uint32_t id, int result, uint32_t du
   if (len <= 0 || len >= (int)sizeof(payload)) return;
   char topic[256];
   snprintf(topic, sizeof(topic), "%s/rules/executed", heishamonSettings.mqtt_topic_base);
-  mqttPublishChecked(mqtt_client, topic, payload, false);
+  mqtt_client.publish(topic, payload, false);
 }
 
 void publishRulesState(bool force) {
@@ -572,7 +565,7 @@ void publishRulesState(bool force) {
   if (force || periodic || reported != state) {
     char topic[256];
     snprintf(topic, sizeof(topic), "%s/rules/state", heishamonSettings.mqtt_topic_base);
-    if (mqttPublishChecked(mqtt_client, topic, state ? "1" : "0", true)) {
+    if (mqtt_client.publish(topic, state ? "1" : "0", true)) {
       reported = state;
       lastPublish = now;
     } else {
@@ -637,15 +630,15 @@ void mqtt_reconnect()
       sprintf(topic, "%s/%s", heishamonSettings.mqtt_topic_base, mqtt_send_raw_value_topic);
       mqtt_client.subscribe(topic);
       sprintf(topic, "%s/%s", heishamonSettings.mqtt_topic_base, mqtt_willtopic);
-      mqttPublishChecked(mqtt_client, topic, "Online", true);
+      mqtt_client.publish(topic, "Online", true);
       sprintf(topic, "%s/%s", heishamonSettings.mqtt_topic_base, mqtt_iptopic);
 #ifdef ESP8266
-      mqttPublishChecked(mqtt_client, topic, WiFi.localIP().toString().c_str(), true);
+      mqtt_client.publish(topic, WiFi.localIP().toString().c_str(), true);
 #else
       if (ETH.hasIP()) {
-        mqttPublishChecked(mqtt_client, topic, ETH.localIP().toString().c_str(), true);
+        mqtt_client.publish(topic, ETH.localIP().toString().c_str(), true);
       } else {
-        mqttPublishChecked(mqtt_client, topic, WiFi.localIP().toString().c_str(), true);
+        mqtt_client.publish(topic, WiFi.localIP().toString().c_str(), true);
       }
 #endif
 
@@ -745,17 +738,10 @@ void log_message(char* string)
     char log_topic[256];
     sprintf(log_topic, "%s/%s", heishamonSettings.mqtt_topic_base, mqtt_logtopic);
 
-    /* Same short-write case as mqttPublishChecked, handled inline. Don't call
-       log_message() from here, it would recurse. */
-    unsigned long publishStart = millis();
-    if (mqttHasRoom(strlen(log_topic) + strlen(log_line)) && !mqtt_client.publish(log_topic, log_line)) {
-      recordPublishFail(log_topic, strlen(log_topic) + strlen(log_line), millis() - publishStart);
-      if (heishamonSettings.logSerial1) {
-        loggingSerial.print(millis());
-        loggingSerial.print(F(": "));
-        loggingSerial.println(F("MQTT publish log message failed, reconnecting to resync"));
-      }
-      mqtt_client.disconnect();
+    if (mqtt_client.hasRoom(strlen(log_topic) + strlen(log_line)) && !mqtt_client.publish(log_topic, log_line) && heishamonSettings.logSerial1) {
+      loggingSerial.print(millis());
+      loggingSerial.print(F(": "));
+      loggingSerial.println(F("MQTT publish log message failed!"));
     }
   }
   //send log message to websocket
@@ -779,75 +765,6 @@ void logHex(char *hex, byte hex_len) {
   }
 }
 
-/* Keep what the last failed publish looked like. A fail that took about the client write
-   timeout means the link stalled and no acks came back; one that failed straight away means
-   something else. The size shows whether fails cluster on large payloads.
-*/
-void recordPublishFail(const char* topic, unsigned int bytes, unsigned long took) {
-  mqttPublishFails++;
-  lastPublishFailMs = took;
-  lastPublishFailBytes = bytes;
-  //drop the base topic, it is the same for every publish
-  size_t baseLen = strlen(heishamonSettings.mqtt_topic_base);
-  if ((strncmp(topic, heishamonSettings.mqtt_topic_base, baseLen) == 0) && (topic[baseLen] == '/')) topic += baseLen + 1;
-  strlcpy(lastPublishFailTopic, topic, sizeof(lastPublishFailTopic));
-}
-
-/* publish() returns false after a short write, which leaves half a packet on the wire.
-   MQTT can't resync a byte stream, so disconnect and let the loop reconnect. */
-bool mqttPublishChecked(PubSubClient &client, const char* topic, const char* payload, bool retain) {
-  unsigned long start = millis();
-  if (client.publish(topic, payload, retain)) return true;
-  /* Once we have dropped the connection the rest of a publish burst fails too, and those are
-     expected, so do not count them or disconnect again.
-  */
-  if (!client.connected()) return false;
-  recordPublishFail(topic, strlen(topic) + strlen(payload), millis() - start);
-  /* publish() also returns false when the message does not fit the buffer, but that is
-     rejected before anything is written so the stream is still intact and reconnecting would
-     not help. Only a short write truncates a packet, and only that needs a resync.
-  */
-  if (client.getBufferSize() >= (MQTT_MAX_HEADER_SIZE + 2 + strlen(topic) + strlen(payload))) {
-    client.disconnect();
-  }
-  return false;
-}
-
-void mqttFullEnded() {
-  if (mqttFullSince == 0) return;
-  unsigned long took = millis() - mqttFullSince;
-  if (took > mqttLongestFull) mqttLongestFull = took;
-  mqttFullSince = 0;
-}
-
-/* True when a message of this size fits in the tcp send buffer. If it doesn't, write() waits up to
-   5 seconds for acks and blocks loop(). Some room is left for a ping, and a message that is larger
-   than the whole buffer may go when the buffer is empty.
-*/
-bool mqttHasRoom(size_t bytes) {
-#if defined(ESP8266) && !defined(TLS_SUPPORT)
-  size_t needed = bytes + MQTT_MAX_HEADER_SIZE + 2 + 64;
-  if (needed > TCP_SND_BUF) needed = TCP_SND_BUF;
-  if ((size_t)mqtt_wifi_client.availableForWrite() >= needed) {
-    mqttFullEnded();
-    return true;
-  }
-  if ((mqttFullSince == 0) && mqtt_client.connected()) {
-    mqttFullSince = millis();
-    mqttFullCount++;
-  }
-  return false;
-#else
-  return true;
-#endif
-}
-
-/* For messages that can wait or be left out: false when not sent, without blocking or disconnecting */
-bool mqttPublishIfRoom(PubSubClient &client, const char* topic, const char* payload, bool retain) {
-  if (!client.connected() || !mqttHasRoom(strlen(topic) + strlen(payload))) return false;
-  return mqttPublishChecked(client, topic, payload, retain);
-}
-
 void mqttPublish(char* topic, char* subtopic, char* value) {
   mqttPublish(topic, subtopic, value, MQTT_RETAIN_VALUES);
 }
@@ -855,7 +772,7 @@ void mqttPublish(char* topic, char* subtopic, char* value) {
 void mqttPublish(char* topic, char* subtopic, char* value, bool retain) {
   char mqtt_topic[256];
   sprintf_P(mqtt_topic, PSTR("%s/%s/%s"), heishamonSettings.mqtt_topic_base, topic, subtopic);
-  mqttPublishChecked(mqtt_client, mqtt_topic, value, retain);
+  mqtt_client.publish(mqtt_topic, value, retain);
 }
 
 
@@ -2443,7 +2360,7 @@ void trackMqttOffline() {
       mqttDownSince = 0;
     }
   } else if ((mqttDownSince == 0) && (mqttReconnects > 0)) { //waiting for the first connect after boot is not an outage
-    mqttFullEnded();
+    mqtt_client.fullEnded();
     mqttDownSince = millis();
   }
 }
@@ -2502,15 +2419,15 @@ bool publishDiagnostics() {
   diag += ESP.getMinFreeHeap();
 #endif
   diag += F(",\"mqtt publish fails\":");
-  diag += mqttPublishFails;
+  diag += mqtt_client.publishFails;
   diag += F(",\"last publish fail ms\":");
-  diag += lastPublishFailMs;
+  diag += mqtt_client.lastFailMs;
   diag += F(",\"mqtt full\":");
-  diag += mqttFullCount;
+  diag += mqtt_client.fullCount;
   diag += F(",\"mqtt longest full ms\":");
-  diag += mqttLongestFull;
+  diag += mqtt_client.longestFull;
   diag += F(",\"last publish fail topic\":\"");
-  diag += lastPublishFailTopic;
+  diag += mqtt_client.lastFailTopic;
   diag += F("\",\"mqtt connect fails\":");
   diag += mqttConnectFails;
   diag += F(",\"mqtt connect state\":");
@@ -2532,7 +2449,7 @@ bool publishDiagnostics() {
   diag += F("\"");
   diag += F("}");
   sprintf_P(mqtt_topic, PSTR("%s/diagnostics"), heishamonSettings.mqtt_topic_base);
-  if (!mqttPublishIfRoom(mqtt_client, mqtt_topic, diag.c_str(), MQTT_RETAIN_VALUES)) return false; //keep the values and try again
+  if (!mqtt_client.publishIfRoom(mqtt_topic, diag.c_str(), MQTT_RETAIN_VALUES)) return false; //keep the values and try again
 
   loopMaxInterval = 0;
   wifiRssiMin = 0;
@@ -2689,15 +2606,15 @@ void loop() {
     message += readpercentage;
     message += F("% Rules active: ");
     message += nrrules;
-    if (mqttPublishFails > 0) { //only when it actually happens, so normal output is unchanged
+    if (mqtt_client.publishFails > 0) { //only when it actually happens, so normal output is unchanged
       message += F(" ## Mqtt publish fails: ");
-      message += mqttPublishFails;
+      message += mqtt_client.publishFails;
       message += F(" (last ");
-      message += lastPublishFailMs;
+      message += mqtt_client.lastFailMs;
       message += F(" ms, ");
-      message += lastPublishFailBytes;
+      message += mqtt_client.lastFailBytes;
       message += F(" bytes, ");
-      message += lastPublishFailTopic;
+      message += mqtt_client.lastFailTopic;
       message += F(")");
     }
     /* Only after a crash, so a normal boot leaves this line unchanged. It has to be here and
@@ -2784,7 +2701,7 @@ void loop() {
     stats += nrrules;
     stats += F("}");
     sprintf_P(mqtt_topic, PSTR("%s/stats"), heishamonSettings.mqtt_topic_base);
-    mqttPublishIfRoom(mqtt_client, mqtt_topic, stats.c_str(), MQTT_RETAIN_VALUES);
+    mqtt_client.publishIfRoom(mqtt_topic, stats.c_str(), MQTT_RETAIN_VALUES);
     static unsigned long lastDiagnostics = 0;
     if ((lastDiagnostics == 0) || ((unsigned long)(millis() - lastDiagnostics) >= DIAGNOSTICSTIME)) {
       if (publishDiagnostics()) lastDiagnostics = millis();
@@ -2826,7 +2743,7 @@ void loop() {
 
     //Make sure the LWT is set to Online, even if the broker have marked it dead.
     sprintf_P(mqtt_topic, PSTR("%s/%s"), heishamonSettings.mqtt_topic_base, mqtt_willtopic);
-    mqttPublishIfRoom(mqtt_client, mqtt_topic, "Online", true);
+    mqtt_client.publishIfRoom(mqtt_topic, "Online", true);
 
 #ifdef ESP8266
     if (WiFi.isConnected()) {

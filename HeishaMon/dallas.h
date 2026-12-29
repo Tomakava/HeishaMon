@@ -1,7 +1,7 @@
 #ifndef _DALLAS_H_
 #define _DALLAS_H_
 
-#include <PubSubClient.h>
+#include "HeishaMqttClient.h"
 #include <OneWire.h>
 #include <DallasTemperature.h>
 #include "src/common/webserver.h"
@@ -26,7 +26,7 @@ struct dallasDataStruct {
 };
 
 void resetlastalldatatime_dallas();
-void dallasLoop(PubSubClient &mqtt_client, void (*log_message)(char*), char* mqtt_topic_base);
+void dallasLoop(HeishaMqttClient &mqtt_client, void (*log_message)(char*), char* mqtt_topic_base);
 void initDallasSensors(void (*log_message)(char*), unsigned int updataAllDallasTimeSettings, unsigned int dallasTimerWaitSettings, unsigned int dallasResolution);
 void rescanDallasSensors(void (*log_message)(char*), unsigned int dallasResolution);
 void dallasJsonOutput(struct webserver_t *client);
@@ -34,8 +34,8 @@ void dallasJsonSensor(struct webserver_t *client, int i);
 int dallasJsonFind(const char *name);
 bool dallasJsonKnown(int i);
 void changeDallasAlias(char* address, char* alias);
-bool changeDallasOffset(PubSubClient &mqtt_client, char* mqtt_topic_base, char* address, const char* value, void (*log_message)(char*));
-void removeDallasSensor(PubSubClient &mqtt_client, char* mqtt_topic_base, char* address, void (*log_message)(char*));
+bool changeDallasOffset(HeishaMqttClient &mqtt_client, char* mqtt_topic_base, char* address, const char* value, void (*log_message)(char*));
+void removeDallasSensor(HeishaMqttClient &mqtt_client, char* mqtt_topic_base, char* address, void (*log_message)(char*));
 void restoreDallasFromMqtt(char* address, float temperature, void (*log_message)(char*));
 
 #endif

@@ -9,7 +9,7 @@
 #include <SPI.h>
 #include <Update.h>
 #endif
-#include <PubSubClient.h>
+#include "HeishaMqttClient.h"
 #include <ArduinoJson.h>
 #include <LittleFS.h>
 #include "src/common/webserver.h"

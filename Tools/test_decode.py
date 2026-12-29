@@ -48,21 +48,21 @@ unsigned int word(char high, char low) {
   return (static_cast<byte>(high) << 8) | static_cast<byte>(low);
 }
 struct Publication { std::string topic, value; bool retained; };
-class PubSubClient {
+class HeishaMqttClient {
 public:
   std::vector<Publication> messages;
   bool publish(const char* topic, const char* value, bool retained) {
     messages.push_back({topic, value, retained}); return true;
   }
+  int room = -1; // messages that still fit in the send buffer, -1 is no limit
+  bool publishIfRoom(const char* topic, const char* value, bool retained) {
+    if (room == 0) return false;
+    if (room > 0) room--;
+    return publish(topic, value, retained);
+  }
 };
 constexpr int DATASIZE = 203, OPTDATASIZE = 20;
 byte optionalPCBQuery[20];
-int room = -1; // messages that still fit in the send buffer, -1 is no limit
-bool mqttPublishIfRoom(PubSubClient& client, const char* topic, const char* payload, bool retain) {
-  if (room == 0) return false;
-  if (room > 0) room--;
-  return client.publish(topic, payload, retain);
-}
 const char* mqtt_topic_values = "main";
 const char* mqtt_topic_xvalues = "extra";
 const char* mqtt_topic_pcbvalues = "optional";
@@ -276,17 +276,17 @@ def main():
   char extra[DATASIZE] = {{}}, opt[OPTDATASIZE] = {{}};
   setTopicGroups(TOPIC_GROUPS_ALL);
   resetlastalldatatime(); client.messages.clear();
-  data[139] = 10 + 128; room = 5;
+  data[139] = 10 + 128; client.room = 5;
   decode_heatpump_data(data, previous, client, log_message, base, 60);
   assert(client.messages.size() == 5);
   data[139] = 20 + 128; // changes again before it was sent
   decode_heatpump_data(data, previous, client, log_message, base, 60);
   publishPendingTopics(previous, extra, opt, client, base);
   assert(client.messages.size() == 5);
-  room = 7;
+  client.room = 7;
   publishPendingTopics(previous, extra, opt, client, base);
   assert(client.messages.size() == 12);
-  room = -1;
+  client.room = -1;
   publishPendingTopics(previous, extra, opt, client, base);
   assert(client.messages.size() == NUMBER_OF_TOPICS);
   for (unsigned int i = 0; i < NUMBER_OF_TOPICS; i++) {{
@@ -310,7 +310,7 @@ def main():
         + """
 int main() {
   char data[DATASIZE], previous[DATASIZE] = {}, base[] = "test";
-  PubSubClient client;
+  HeishaMqttClient client;
   setTopicGroups(TOPIC_GROUPS_ALL);
 """
         + "".join(checks)

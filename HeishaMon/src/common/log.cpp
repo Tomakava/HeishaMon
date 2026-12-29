@@ -16,7 +16,7 @@
 #include "../../webfunctions.h"
 
 extern settingsStruct heishamonSettings;
-extern PubSubClient mqtt_client;
+extern HeishaMqttClient mqtt_client;
 extern const char* mqtt_logtopic;
 
 void _logprintln(const char *file, unsigned int line, char *msg) {
