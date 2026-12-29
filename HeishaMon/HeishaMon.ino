@@ -128,6 +128,9 @@ char log_msg[LOG_MSG_SIZE];
 char mqtt_topic[256];
 
 static int mqttReconnects = 0;
+unsigned int mqttFullCount = 0;     //times a message had to wait because the send buffer was full
+unsigned long mqttFullSince = 0;    //0 = there is room
+unsigned long mqttLongestFull = 0;  //ms
 unsigned int mqttPublishFails = 0; //publishes that returned false, meaning a short write truncated the packet
 unsigned long lastPublishFailMs = 0; //how long the last failed publish took
 unsigned int lastPublishFailBytes = 0;
@@ -181,7 +184,6 @@ const char *getResetReason() {
 unsigned long loopLastStart = 0;
 unsigned long loopMaxInterval = 0; //longest time between two loop() starts in this interval
 unsigned long loopMaxBoot = 0;     //same, since boot
-unsigned long loopSlow = 0;        //loops over 100ms, long enough to hold up wifi and serial handling
 unsigned long loopStalls = 0;      //loops over 1s
 #if defined(ESP8266)
 uint32_t minFreeHeap = UINT32_MAX; //the esp32 core tracks this itself
@@ -811,6 +813,13 @@ bool mqttPublishChecked(PubSubClient &client, const char* topic, const char* pay
   return false;
 }
 
+void mqttFullEnded() {
+  if (mqttFullSince == 0) return;
+  unsigned long took = millis() - mqttFullSince;
+  if (took > mqttLongestFull) mqttLongestFull = took;
+  mqttFullSince = 0;
+}
+
 /* True when a message of this size fits in the tcp send buffer. If it doesn't, write() waits up to
    5 seconds for acks and blocks loop(). Some room is left for a ping, and a message that is larger
    than the whole buffer may go when the buffer is empty.
@@ -819,7 +828,15 @@ bool mqttHasRoom(size_t bytes) {
 #if defined(ESP8266) && !defined(TLS_SUPPORT)
   size_t needed = bytes + MQTT_MAX_HEADER_SIZE + 2 + 64;
   if (needed > TCP_SND_BUF) needed = TCP_SND_BUF;
-  return (size_t)mqtt_wifi_client.availableForWrite() >= needed;
+  if ((size_t)mqtt_wifi_client.availableForWrite() >= needed) {
+    mqttFullEnded();
+    return true;
+  }
+  if ((mqttFullSince == 0) && mqtt_client.connected()) {
+    mqttFullSince = millis();
+    mqttFullCount++;
+  }
+  return false;
 #else
   return true;
 #endif
@@ -2405,7 +2422,6 @@ void trackLoopTime() {
     unsigned long took = now - loopLastStart;
     if (took > loopMaxInterval) loopMaxInterval = took;
     if (took > loopMaxBoot) loopMaxBoot = took;
-    if (took > 100) loopSlow++;
     if (took > 1000) loopStalls++;
   }
   loopLastStart = now;
@@ -2427,6 +2443,7 @@ void trackMqttOffline() {
       mqttDownSince = 0;
     }
   } else if ((mqttDownSince == 0) && (mqttReconnects > 0)) { //waiting for the first connect after boot is not an outage
+    mqttFullEnded();
     mqttDownSince = millis();
   }
 }
@@ -2467,7 +2484,7 @@ void trackWifiRssi() {
   if ((wifiRssiMax == 0) || (rssi > wifiRssiMax)) wifiRssiMax = rssi;
 }
 
-void publishDiagnostics() {
+bool publishDiagnostics() {
   String diag;
 #ifdef ESP8266
   diag.reserve(640);
@@ -2476,8 +2493,6 @@ void publishDiagnostics() {
   diag += loopMaxInterval;
   diag += F(",\"loop max ms boot\":");
   diag += loopMaxBoot;
-  diag += F(",\"slow loops\":");
-  diag += loopSlow;
   diag += F(",\"loop stalls\":");
   diag += loopStalls;
   diag += F(",\"min free heap\":");
@@ -2490,8 +2505,10 @@ void publishDiagnostics() {
   diag += mqttPublishFails;
   diag += F(",\"last publish fail ms\":");
   diag += lastPublishFailMs;
-  diag += F(",\"last publish fail bytes\":");
-  diag += lastPublishFailBytes;
+  diag += F(",\"mqtt full\":");
+  diag += mqttFullCount;
+  diag += F(",\"mqtt longest full ms\":");
+  diag += mqttLongestFull;
   diag += F(",\"last publish fail topic\":\"");
   diag += lastPublishFailTopic;
   diag += F("\",\"mqtt connect fails\":");
@@ -2515,11 +2532,12 @@ void publishDiagnostics() {
   diag += F("\"");
   diag += F("}");
   sprintf_P(mqtt_topic, PSTR("%s/diagnostics"), heishamonSettings.mqtt_topic_base);
-  mqttPublishChecked(mqtt_client, mqtt_topic, diag.c_str(), MQTT_RETAIN_VALUES);
+  if (!mqttPublishIfRoom(mqtt_client, mqtt_topic, diag.c_str(), MQTT_RETAIN_VALUES)) return false; //keep the values and try again
 
   loopMaxInterval = 0;
   wifiRssiMin = 0;
   wifiRssiMax = 0;
+  return true;
 }
 
 void loop() {
@@ -2769,8 +2787,7 @@ void loop() {
     mqttPublishIfRoom(mqtt_client, mqtt_topic, stats.c_str(), MQTT_RETAIN_VALUES);
     static unsigned long lastDiagnostics = 0;
     if ((lastDiagnostics == 0) || ((unsigned long)(millis() - lastDiagnostics) >= DIAGNOSTICSTIME)) {
-      lastDiagnostics = millis();
-      publishDiagnostics();
+      if (publishDiagnostics()) lastDiagnostics = millis();
     }
 
     //websocket stats
