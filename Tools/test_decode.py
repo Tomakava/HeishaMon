@@ -57,7 +57,10 @@ public:
 };
 constexpr int DATASIZE = 203, OPTDATASIZE = 20;
 byte optionalPCBQuery[20];
-bool mqttPublishChecked(PubSubClient& client, const char* topic, const char* payload, bool retain) {
+int room = -1; // messages that still fit in the send buffer, -1 is no limit
+bool mqttPublishIfRoom(PubSubClient& client, const char* topic, const char* payload, bool retain) {
+  if (room == 0) return false;
+  if (room > 0) room--;
   return client.publish(topic, payload, retain);
 }
 const char* mqtt_topic_values = "main";
@@ -268,6 +271,34 @@ def main():
   client.messages.clear();
   decode_heatpump_data(data, previous, client, log_message, base, 60);
   assert(client.messages.size() == NUMBER_OF_TOPICS - {installer});
+
+  // a full send buffer: nothing gets lost, every topic is sent once and with its latest value
+  char extra[DATASIZE] = {{}}, opt[OPTDATASIZE] = {{}};
+  setTopicGroups(TOPIC_GROUPS_ALL);
+  resetlastalldatatime(); client.messages.clear();
+  data[139] = 10 + 128; room = 5;
+  decode_heatpump_data(data, previous, client, log_message, base, 60);
+  assert(client.messages.size() == 5);
+  data[139] = 20 + 128; // changes again before it was sent
+  decode_heatpump_data(data, previous, client, log_message, base, 60);
+  publishPendingTopics(previous, extra, opt, client, base);
+  assert(client.messages.size() == 5);
+  room = 7;
+  publishPendingTopics(previous, extra, opt, client, base);
+  assert(client.messages.size() == 12);
+  room = -1;
+  publishPendingTopics(previous, extra, opt, client, base);
+  assert(client.messages.size() == NUMBER_OF_TOPICS);
+  for (unsigned int i = 0; i < NUMBER_OF_TOPICS; i++) {{
+    std::string name = std::string("test/main/") + topics[i];
+    unsigned int seen = 0;
+    for (auto& message : client.messages) {{
+      if (message.topic == name) {{ seen++; assert(message.value == getDataValue(data, i).c_str()); }}
+    }}
+    assert(seen == 1);
+  }}
+  publishPendingTopics(previous, extra, opt, client, base);
+  assert(client.messages.size() == NUMBER_OF_TOPICS);
 """
     )
     header = re.sub(r"^#(include|pragma once).*$", "", header, flags=re.M)

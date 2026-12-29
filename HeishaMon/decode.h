@@ -5,6 +5,7 @@
 #define MQTT_RETAIN_VALUES 1
 
 void resetlastalldatatime();
+void publishPendingTopics(char* actData, char* actDataExtra, char* actOptData, PubSubClient &mqtt_client, char* mqtt_topic_base);
 void websocket_write_all(char *data, uint16_t data_len);
 
 

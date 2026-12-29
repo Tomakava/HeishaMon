@@ -746,7 +746,7 @@ void log_message(char* string)
     /* Same short-write case as mqttPublishChecked, handled inline. Don't call
        log_message() from here, it would recurse. */
     unsigned long publishStart = millis();
-    if (!mqtt_client.publish(log_topic, log_line)) {
+    if (mqttHasRoom(strlen(log_topic) + strlen(log_line)) && !mqtt_client.publish(log_topic, log_line)) {
       recordPublishFail(log_topic, strlen(log_topic) + strlen(log_line), millis() - publishStart);
       if (heishamonSettings.logSerial1) {
         loggingSerial.print(millis());
@@ -809,6 +809,26 @@ bool mqttPublishChecked(PubSubClient &client, const char* topic, const char* pay
     client.disconnect();
   }
   return false;
+}
+
+/* True when a message of this size fits in the tcp send buffer. If it doesn't, write() waits up to
+   5 seconds for acks and blocks loop(). Some room is left for a ping, and a message that is larger
+   than the whole buffer may go when the buffer is empty.
+*/
+bool mqttHasRoom(size_t bytes) {
+#if defined(ESP8266) && !defined(TLS_SUPPORT)
+  size_t needed = bytes + MQTT_MAX_HEADER_SIZE + 2 + 64;
+  if (needed > TCP_SND_BUF) needed = TCP_SND_BUF;
+  return (size_t)mqtt_wifi_client.availableForWrite() >= needed;
+#else
+  return true;
+#endif
+}
+
+/* For messages that can wait or be left out: false when not sent, without blocking or disconnecting */
+bool mqttPublishIfRoom(PubSubClient &client, const char* topic, const char* payload, bool retain) {
+  if (!client.connected() || !mqttHasRoom(strlen(topic) + strlen(payload))) return false;
+  return mqttPublishChecked(client, topic, payload, retain);
 }
 
 void mqttPublish(char* topic, char* subtopic, char* value) {
@@ -2531,6 +2551,12 @@ void loop() {
 
   readHeatpump();
 
+  static unsigned long lastPendingRun = 0;
+  if (mqtt_client.connected() && ((unsigned long)(millis() - lastPendingRun) >= 50)) {
+    lastPendingRun = millis();
+    publishPendingTopics(actData, actDataExtra, actOptData, mqtt_client, heishamonSettings.mqtt_topic_base);
+  }
+
 #ifdef ESP32
   if (heishamonSettings.proxy) readProxy();
 
@@ -2740,7 +2766,7 @@ void loop() {
     stats += nrrules;
     stats += F("}");
     sprintf_P(mqtt_topic, PSTR("%s/stats"), heishamonSettings.mqtt_topic_base);
-    mqttPublishChecked(mqtt_client, mqtt_topic, stats.c_str(), MQTT_RETAIN_VALUES);
+    mqttPublishIfRoom(mqtt_client, mqtt_topic, stats.c_str(), MQTT_RETAIN_VALUES);
     static unsigned long lastDiagnostics = 0;
     if ((lastDiagnostics == 0) || ((unsigned long)(millis() - lastDiagnostics) >= DIAGNOSTICSTIME)) {
       lastDiagnostics = millis();
@@ -2783,7 +2809,7 @@ void loop() {
 
     //Make sure the LWT is set to Online, even if the broker have marked it dead.
     sprintf_P(mqtt_topic, PSTR("%s/%s"), heishamonSettings.mqtt_topic_base, mqtt_willtopic);
-    mqttPublishChecked(mqtt_client, mqtt_topic, "Online", true);
+    mqttPublishIfRoom(mqtt_client, mqtt_topic, "Online", true);
 
 #ifdef ESP8266
     if (WiFi.isConnected()) {

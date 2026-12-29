@@ -6,11 +6,41 @@
 void websocket_write_all(char *data, uint16_t data_len);
 
 // defined in HeishaMon.ino
-bool mqttPublishChecked(PubSubClient &client, const char* topic, const char* payload, bool retain);
+bool mqttPublishIfRoom(PubSubClient &client, const char* topic, const char* payload, bool retain);
 
 unsigned long lastalldatatime = 0;
 unsigned long lastallextradatatime = 0;
 unsigned long lastalloptdatatime = 0;
+
+// topics that still have to be published, one bit each: only the latest value is sent once there is room for it
+struct pendingtopics_t {
+  uint8_t *bits;
+  unsigned int count;
+  unsigned int next; // where to go on, so that the last topics get their turn too
+};
+static uint8_t pendingBits[(NUMBER_OF_TOPICS + 7) / 8];
+static uint8_t pendingBitsExtra[(NUMBER_OF_TOPICS_EXTRA + 7) / 8];
+static uint8_t pendingBitsOpt[(NUMBER_OF_OPT_TOPICS + 7) / 8];
+static pendingtopics_t pending = { pendingBits, NUMBER_OF_TOPICS, 0 };
+static pendingtopics_t pendingExtra = { pendingBitsExtra, NUMBER_OF_TOPICS_EXTRA, 0 };
+static pendingtopics_t pendingOpt = { pendingBitsOpt, NUMBER_OF_OPT_TOPICS, 0 };
+
+static void setPending(pendingtopics_t &set, unsigned int topic) {
+  set.bits[topic / 8] |= (1 << (topic % 8));
+}
+
+static void publishPending(pendingtopics_t &set, char* data, String (*getValue)(char*, unsigned int), const char* names, size_t nameSize, const char* subtopic, PubSubClient &mqtt_client, char* mqtt_topic_base) {
+  for (unsigned int i = 0 ; i < set.count ; i++) {
+    unsigned int topic = set.next;
+    if (set.bits[topic / 8] & (1 << (topic % 8))) {
+      char mqtt_topic[256];
+      sprintf_P(mqtt_topic, PSTR("%s/%s/%s"), mqtt_topic_base, subtopic, names + (topic * nameSize));
+      if (!mqttPublishIfRoom(mqtt_client, mqtt_topic, getValue(data, topic).c_str(), MQTT_RETAIN_VALUES)) return;
+      set.bits[topic / 8] &= ~(1 << (topic % 8));
+    }
+    set.next = (topic + 1) % set.count;
+  }
+}
 
 String getRawByte(byte input) {
   return String(input);
@@ -384,16 +414,15 @@ void decode_heatpump_data(char* data, char* actData, PubSubClient &mqtt_client, 
 
     if ((updateTime || updateTopic[Topic_Number]) && topicEnabled(Topic_Number)) {
       char log_msg[256];
-      char mqtt_topic[256];
       if (updateTopic[Topic_Number]) { // an unchanged topic is only retransmitted, not logged
         sprintf_P(log_msg, PSTR("received TOP%d %s: %s"), Topic_Number, topics[Topic_Number], Topic_Value.c_str());
         log_message(log_msg);
       }
-      sprintf_P(mqtt_topic, PSTR("%s/%s/%s"), mqtt_topic_base, mqtt_topic_values, topics[Topic_Number]);
-      mqttPublishChecked(mqtt_client, mqtt_topic, Topic_Value.c_str(), MQTT_RETAIN_VALUES);
+      setPending(pending, Topic_Number);
     }
   }
   memcpy(actData, data, DATASIZE);
+  publishPending(pending, actData, getDataValue, topics[0], sizeof(topics[0]), mqtt_topic_values, mqtt_client, mqtt_topic_base);
   for (unsigned int Topic_Number = 0 ; Topic_Number < NUMBER_OF_TOPICS ; Topic_Number++) {
     if(updateTopic[Topic_Number]) {
       char log_msg[256];
@@ -435,16 +464,15 @@ void decode_heatpump_data_extra(char* data, char* actDataExtra, PubSubClient &mq
 
     if (updateTime || updateTopic[Topic_Number]) {
       char log_msg[256];
-      char mqtt_topic[256];
       if (updateTopic[Topic_Number]) {
         sprintf_P(log_msg, PSTR("received XTOP%d %s: %s"), Topic_Number, xtopics[Topic_Number], Topic_Value.c_str());
         log_message(log_msg);
       }
-      sprintf_P(mqtt_topic, PSTR("%s/%s/%s"), mqtt_topic_base, mqtt_topic_xvalues, xtopics[Topic_Number]);
-      mqttPublishChecked(mqtt_client, mqtt_topic, Topic_Value.c_str(), MQTT_RETAIN_VALUES);
+      setPending(pendingExtra, Topic_Number);
     }
   }
   memcpy(actDataExtra, data, DATASIZE);
+  publishPending(pendingExtra, actDataExtra, getDataValueExtra, xtopics[0], sizeof(xtopics[0]), mqtt_topic_xvalues, mqtt_client, mqtt_topic_base);
   for (unsigned int Topic_Number = 0 ; Topic_Number < NUMBER_OF_TOPICS_EXTRA ; Topic_Number++) {
     if(updateTopic[Topic_Number]) {
       char log_msg[256];
@@ -480,14 +508,11 @@ void decode_optional_heatpump_data(char* data, char* actOptData, PubSubClient & 
 
     if (updateTime || updateTopic[Topic_Number]) {
       char log_msg[256];
-      char mqtt_topic[256];
       if (updateTopic[Topic_Number]) {
         sprintf_P(log_msg, PSTR("received OPT%d %s: %s"), Topic_Number, optTopics[Topic_Number], Topic_Value.c_str());
         log_message(log_msg);
       }
-      sprintf_P(mqtt_topic, PSTR("%s/%s/%s"), mqtt_topic_base, mqtt_topic_pcbvalues, optTopics[Topic_Number]);
-      mqttPublishChecked(mqtt_client, mqtt_topic, Topic_Value.c_str(), MQTT_RETAIN_VALUES);
-
+      setPending(pendingOpt, Topic_Number);
     }
   }
   //response to heatpump should contain the data from heatpump on byte 4 and 5
@@ -497,6 +522,7 @@ void decode_optional_heatpump_data(char* data, char* actOptData, PubSubClient & 
   optionalPCBQuery[5] = valueByte5;
 
   memcpy(actOptData, data, OPTDATASIZE);
+  publishPending(pendingOpt, actOptData, getOptDataValue, optTopics[0], sizeof(optTopics[0]), mqtt_topic_pcbvalues, mqtt_client, mqtt_topic_base);
   for (unsigned int Topic_Number = 0 ; Topic_Number < NUMBER_OF_OPT_TOPICS ; Topic_Number++) {
     if(updateTopic[Topic_Number]) {
       char log_msg[256];
@@ -512,4 +538,11 @@ void decode_optional_heatpump_data(char* data, char* actOptData, PubSubClient & 
     }
   }
 
+}
+
+// publishes what did not fit in the send buffer before
+void publishPendingTopics(char* actData, char* actDataExtra, char* actOptData, PubSubClient &mqtt_client, char* mqtt_topic_base) {
+  publishPending(pending, actData, getDataValue, topics[0], sizeof(topics[0]), mqtt_topic_values, mqtt_client, mqtt_topic_base);
+  publishPending(pendingExtra, actDataExtra, getDataValueExtra, xtopics[0], sizeof(xtopics[0]), mqtt_topic_xvalues, mqtt_client, mqtt_topic_base);
+  publishPending(pendingOpt, actOptData, getOptDataValue, optTopics[0], sizeof(optTopics[0]), mqtt_topic_pcbvalues, mqtt_client, mqtt_topic_base);
 }
