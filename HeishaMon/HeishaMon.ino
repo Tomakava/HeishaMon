@@ -738,19 +738,7 @@ void log_message(char* string)
     char log_topic[256];
     sprintf(log_topic, "%s/%s", heishamonSettings.mqtt_topic_base, mqtt_logtopic);
 
-    /* A burst of lines fills the send buffer, so give the acks a moment. When they don't come, skip
-       the next lines without waiting until there is room again.
-    */
-    static bool logStuck = false;
-    size_t bytes = strlen(log_topic) + strlen(log_line);
-    unsigned long start = millis();
-    bool room = mqtt_client.hasRoom(bytes);
-    while (!room && !logStuck && ((unsigned long)(millis() - start) < 100)) {
-      delay(1);
-      room = mqtt_client.hasRoom(bytes);
-    }
-    logStuck = !room;
-    if (room && !mqtt_client.publish(log_topic, log_line) && heishamonSettings.logSerial1) {
+    if (!mqtt_client.publish(log_topic, log_line) && heishamonSettings.logSerial1) {
       loggingSerial.print(millis());
       loggingSerial.print(F(": "));
       loggingSerial.println(F("MQTT publish log message failed!"));
@@ -2498,14 +2486,9 @@ void loop() {
 
   readHeatpump();
 
-  static bool onlinePending = false;
   static unsigned long lastPendingRun = 0;
   if (mqtt_client.connected() && ((unsigned long)(millis() - lastPendingRun) >= 50)) {
     lastPendingRun = millis();
-    if (onlinePending) {
-      sprintf_P(mqtt_topic, PSTR("%s/%s"), heishamonSettings.mqtt_topic_base, mqtt_willtopic);
-      if (mqtt_client.publishIfRoom(mqtt_topic, "Online", true)) onlinePending = false;
-    }
     publishPendingTopics(actData, actDataExtra, actOptData, mqtt_client, heishamonSettings.mqtt_topic_base);
   }
 
@@ -2567,6 +2550,10 @@ void loop() {
       if (strlen(heishamonSettings.mqtt_server) > 0) mqtt_reconnect();
     }
 
+
+    //Make sure the LWT is set to Online, even if the broker have marked it dead. Before the stats, while there is room
+    sprintf_P(mqtt_topic, PSTR("%s/%s"), heishamonSettings.mqtt_topic_base, mqtt_willtopic);
+    mqtt_client.publishIfRoom(mqtt_topic, "Online", true);
 
     //log stats
     if (totalreads > 0 ) readpercentage = (((float)goodreads / (float)totalreads) * 100);
@@ -2757,9 +2744,6 @@ void loop() {
     //get new data
     if (!heishamonSettings.listenonly) send_panasonic_query();
 #endif
-
-    //Make sure the LWT is set to Online, even if the broker have marked it dead.
-    onlinePending = true; // sent above as soon as there is room
 
 #ifdef ESP8266
     if (WiFi.isConnected()) {
