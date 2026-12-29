@@ -12,6 +12,7 @@ bool HeishaMqttClient::publish(const char* topic, const char* payload, bool reta
 
 /* PubSubClient returns false after a short write, which leaves half a packet on the wire. MQTT can't
    find the next packet in that stream anymore, so close the connection and let loop() reconnect.
+   Also when nothing was sent at all: the link is stuck, and every next publish would block as well.
 */
 bool HeishaMqttClient::publish(const char* topic, const uint8_t* payload, unsigned int length, bool retained) {
   unsigned long start = millis();
@@ -24,14 +25,8 @@ bool HeishaMqttClient::publish(const char* topic, const uint8_t* payload, unsign
   strlcpy(lastFailTopic, name ? name + 1 : topic, sizeof(lastFailTopic));
   // a message that doesn't fit in the mqtt buffer is refused before anything is written
   if (getBufferSize() < (MQTT_MAX_HEADER_SIZE + 2 + strlen(topic) + length)) return false;
-#ifdef ESP8266
-  // disconnect() sends a packet too, and with a full send buffer that blocks for another 5 seconds
-  if (tcp->availableForWrite() < 2) {
-    tcp->stop();
-    return false;
-  }
-#endif
-  disconnect();
+  // not disconnect(): that sends a packet, which would end up in the unfinished one and can block again
+  tcp->stop();
   return false;
 }
 

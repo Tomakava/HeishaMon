@@ -231,6 +231,9 @@ void setTopicGroups(uint16_t groups) {
     lastalldatatime = 0; // publish the topics of a newly enabled group straight away
   }
   enabledTopicGroups = groups;
+  for (unsigned int topic = 0 ; topic < NUMBER_OF_TOPICS ; topic++) { // don't publish what is switched off now
+    if (!topicEnabled(topic)) pendingBits[topic / 8] &= ~(1 << (topic % 8));
+  }
 }
 
 bool topicEnabled(unsigned int Topic_Number) {
@@ -415,7 +418,7 @@ void decode_heatpump_data(char* data, char* actData, HeishaMqttClient &mqtt_clie
         sprintf_P(log_msg, PSTR("received TOP%d %s: %s"), Topic_Number, topics[Topic_Number], Topic_Value.c_str());
         log_message(log_msg);
       }
-      setPending(pending, Topic_Number);
+      if (updateTopic[Topic_Number] || mqtt_client.connected()) setPending(pending, Topic_Number); // no full resend after a reconnect
     }
   }
   memcpy(actData, data, DATASIZE);
@@ -465,7 +468,7 @@ void decode_heatpump_data_extra(char* data, char* actDataExtra, HeishaMqttClient
         sprintf_P(log_msg, PSTR("received XTOP%d %s: %s"), Topic_Number, xtopics[Topic_Number], Topic_Value.c_str());
         log_message(log_msg);
       }
-      setPending(pendingExtra, Topic_Number);
+      if (updateTopic[Topic_Number] || mqtt_client.connected()) setPending(pendingExtra, Topic_Number);
     }
   }
   memcpy(actDataExtra, data, DATASIZE);
@@ -509,7 +512,7 @@ void decode_optional_heatpump_data(char* data, char* actOptData, HeishaMqttClien
         sprintf_P(log_msg, PSTR("received OPT%d %s: %s"), Topic_Number, optTopics[Topic_Number], Topic_Value.c_str());
         log_message(log_msg);
       }
-      setPending(pendingOpt, Topic_Number);
+      if (updateTopic[Topic_Number] || mqtt_client.connected()) setPending(pendingOpt, Topic_Number);
     }
   }
   //response to heatpump should contain the data from heatpump on byte 4 and 5

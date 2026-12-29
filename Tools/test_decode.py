@@ -54,9 +54,11 @@ public:
   bool publish(const char* topic, const char* value, bool retained) {
     messages.push_back({topic, value, retained}); return true;
   }
+  bool online = true;
+  bool connected() { return online; }
   int room = -1; // messages that still fit in the send buffer, -1 is no limit
   bool publishIfRoom(const char* topic, const char* value, bool retained) {
-    if (room == 0) return false;
+    if (!online || room == 0) return false;
     if (room > 0) room--;
     return publish(topic, value, retained);
   }
@@ -299,6 +301,21 @@ def main():
   }}
   publishPendingTopics(previous, extra, opt, client, base);
   assert(client.messages.size() == NUMBER_OF_TOPICS);
+
+  // while offline only changed values are kept, a periodic resend is not saved up
+  client.messages.clear(); client.online = false;
+  resetlastalldatatime(); data[139] = 30 + 128;
+  decode_heatpump_data(data, previous, client, log_message, base, 60);
+  client.online = true;
+  publishPendingTopics(previous, extra, opt, client, base);
+  assert(client.messages.size() == 1 && client.messages[0].topic == "test/main/Z1_Temp");
+
+  // a topic that is switched off while it waits is not sent anymore
+  client.messages.clear(); client.room = 0; resetlastalldatatime();
+  decode_heatpump_data(data, previous, client, log_message, base, 60);
+  setTopicGroups(0); client.room = -1;
+  publishPendingTopics(previous, extra, opt, client, base);
+  assert(client.messages.size() == {basic});
 """
     )
     header = re.sub(r"^#(include|pragma once).*$", "", header, flags=re.M)

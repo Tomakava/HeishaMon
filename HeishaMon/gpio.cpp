@@ -217,7 +217,7 @@ void publishGPIOStates(HeishaMqttClient &mqtt_client, gpioSettingsStruct &gpioSe
     if (publishAll || (state != reportedState[i]) || (isInput && resendInputs)) {
       gpioTopicName(i, name, sizeof(name));
       snprintf_P(topic, sizeof(topic), PSTR("%s/gpio/%s/state"), mqtt_topic_base, name);
-      if (mqtt_client.publish(topic, state ? "1" : "0", true)) {
+      if (mqtt_client.publishIfRoom(topic, state ? "1" : "0", true)) {
         reportedState[i] = state;
       } else {
         reportedState[i] = -1; // retry on the next loop
