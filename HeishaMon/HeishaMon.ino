@@ -2463,7 +2463,5 @@ void loop() {
   timerqueue_update();
   publishRulesState(false);
   publishGPIOStates(mqtt_client, heishamonSettings.gpioSettings, heishamonSettings.mqtt_topic_base, heishamonSettings.opentherm, heishamonSettings.listenonly, heishamonSettings.updateAllTime); // after the rules timers, so rule changes are published in the same loop
-  #ifdef ESP32
-  delay(1); // to keep watchdog happy
-  #endif
+  delay(1); // ESP32: keeps the watchdog happy. ESP8266: without a pause the 40MHz flash clock disturbs wifi channels 6 and 7
 }
